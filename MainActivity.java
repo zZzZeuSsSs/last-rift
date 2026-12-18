@@ -19,6 +19,7 @@ public class MainActivity extends BridgeActivity {
         }
         try {
             getBridge().getWebView().setOverScrollMode(View.OVER_SCROLL_NEVER);
+            getBridge().getWebView().getSettings().setMediaPlaybackRequiresUserGesture(false);
             getBridge().getWebView().setVerticalScrollBarEnabled(false);
             getBridge().getWebView().setHorizontalScrollBarEnabled(false);
         } catch (Exception ignored) { }
