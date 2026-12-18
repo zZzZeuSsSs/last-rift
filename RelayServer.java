@@ -14,6 +14,8 @@ public class RelayServer {
     private final Map<Integer, Conn> conns = new ConcurrentHashMap<>();
     private int next = 0;
     private volatile int host = 0;
+    private DatagramSocket ds;
+    public static final int DISC_PORT = 8081;
 
     private static class Conn {
         final Socket sock;
@@ -62,10 +64,88 @@ public class RelayServer {
         });
         t.setDaemon(true);
         t.start();
+        startDisc();
+    }
+
+    // answers "LASTRIFT?" broadcasts so friends can join without typing an IP
+    private void startDisc() {
+        try {
+            ds = new DatagramSocket(null);
+            ds.setReuseAddress(true);
+            ds.setBroadcast(true);
+            ds.bind(new InetSocketAddress(DISC_PORT));
+            final DatagramSocket d = ds;
+            Thread t = new Thread(() -> {
+                byte[] buf = new byte[64];
+                while (!d.isClosed()) {
+                    try {
+                        DatagramPacket p = new DatagramPacket(buf, buf.length);
+                        d.receive(p);
+                        String m = new String(p.getData(), 0, p.getLength(), StandardCharsets.UTF_8);
+                        if (m.startsWith("LASTRIFT?")) {
+                            byte[] r = ("LASTRIFT!" + port).getBytes(StandardCharsets.UTF_8);
+                            d.send(new DatagramPacket(r, r.length, p.getAddress(), p.getPort()));
+                        }
+                    } catch (IOException e) { break; }
+                }
+            });
+            t.setDaemon(true);
+            t.start();
+        } catch (Exception ignored) { }
+    }
+
+    // broadcasts on every network and returns "ip:port" for each host that answers
+    public static List<String> discover() {
+        List<String> out = new ArrayList<>();
+        DatagramSocket s = null;
+        try {
+            s = new DatagramSocket();
+            s.setBroadcast(true);
+            s.setSoTimeout(250);
+            byte[] q = "LASTRIFT?".getBytes(StandardCharsets.UTF_8);
+            Set<InetAddress> targets = new LinkedHashSet<>();
+            targets.add(InetAddress.getByName("255.255.255.255"));
+            try {
+                for (NetworkInterface n : Collections.list(NetworkInterface.getNetworkInterfaces())) {
+                    if (!n.isUp() || n.isLoopback()) continue;
+                    for (InterfaceAddress ia : n.getInterfaceAddresses()) {
+                        InetAddress b = ia.getBroadcast();
+                        if (b != null) targets.add(b);
+                    }
+                }
+            } catch (SocketException ignored) { }
+            long end = System.currentTimeMillis() + 2000, nextSend = 0, firstAt = 0;
+            int round = 0;
+            byte[] buf = new byte[64];
+            while (System.currentTimeMillis() < end) {
+                long now = System.currentTimeMillis();
+                if (now >= nextSend && round < 5) {
+                    for (InetAddress t : targets) {
+                        try { s.send(new DatagramPacket(q, q.length, t, DISC_PORT)); } catch (IOException ignored) { }
+                    }
+                    round++;
+                    nextSend = now + 350;
+                }
+                try {
+                    DatagramPacket p = new DatagramPacket(buf, buf.length);
+                    s.receive(p);
+                    String m = new String(p.getData(), 0, p.getLength(), StandardCharsets.UTF_8);
+                    if (m.startsWith("LASTRIFT!")) {
+                        String e = p.getAddress().getHostAddress() + ":" + m.substring(9).trim();
+                        if (!out.contains(e)) out.add(e);
+                        if (firstAt == 0) firstAt = System.currentTimeMillis();
+                    }
+                } catch (SocketTimeoutException ignored) { } catch (IOException e) { break; }
+                if (firstAt != 0 && System.currentTimeMillis() - firstAt > 500) break;
+            }
+        } catch (Exception ignored) {
+        } finally { if (s != null) s.close(); }
+        return out;
     }
 
     public synchronized void stop() {
         try { if (ss != null) ss.close(); } catch (IOException ignored) { }
+        if (ds != null) { ds.close(); ds = null; }
         ss = null;
         for (Conn c : conns.values()) c.close();
         conns.clear();
